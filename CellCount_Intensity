@@ -1,0 +1,411 @@
+// Fresh start
+run("Fresh Start");
+close("*");
+roiManager("reset");
+
+// GUI
+Dialog.create("Directory selection");
+
+Dialog.addDirectory("Input parent folder (raw)", "")
+Dialog.addString("Index (starting from 1) of specific folders to process (e.g. 1, 5-8, 3, 10-12)*", "All", 33);
+Dialog.addDirectory("Segmented first counting channel", "")
+Dialog.addDirectory("Segmented second counting channel", "")
+Dialog.addDirectory("ROI directory (folder containing zip)", "")
+Dialog.addDirectory("Dataframe export directory", "")
+Dialog.addString("First counting channel (must match file name, case sensitive)", "DAPI");
+Dialog.addString("Second counting channel (must match file name, case sensitive)", "AF633");
+Dialog.addString("Intensity measurement channel (must match file name, case sensitive)", "AF488");
+Dialog.addSlider("Min first counting channel 8-bit probability to accept", 0, 255, 191);
+Dialog.addSlider("Min second counting channel 8-bit probability to accept", 0, 255, 191);
+Dialog.addCheckbox("Enable batch mode", true);
+
+Dialog.show();
+
+// Assigning directory variables
+inputDir = Dialog.getString();
+foldersToProcess = Dialog.getString();
+segFirstCountingChannelDir = Dialog.getString();
+segSecondCountingChannelDir = Dialog.getString();
+roiZIPDir = Dialog.getString();
+DFDir = Dialog.getString();
+firstCountingChannel = Dialog.getString();
+secondCountingChannel = Dialog.getString();
+intensityChannel = Dialog.getString();
+minFirstCountingChannelThresh = Dialog.getNumber();
+minSecondCountingChannelThresh = Dialog.getNumber();
+batchMode = Dialog.getCheckbox();
+
+
+// Generating animal folder list
+folderList = getFileList(inputDir);
+
+// Handling folder subset if requested
+if (foldersToProcess == "All") {
+	// Creating dummy index array with all indices available
+    folderSubsetIndexArray = Array.getSequence(folderList.length);	
+} else {
+	folderSubsetInput = split(foldersToProcess, ",");
+	singleFoldersArray = newArray(0);
+	folderRangesArray = newArray(0);
+	for (z = 0; z < folderSubsetInput.length; z++) {
+		if (indexOf(folderSubsetInput[z], "-") == -1) {
+			// Appending single folder indices to array
+			singleFoldersArray[singleFoldersArray.length] = parseFloat(folderSubsetInput[z]);
+		} else {
+			// Extracting single folder indices from ranges and appending to array
+			rangeLimitsArray = split(folderSubsetInput[z], "-");
+			rangeArray = newArray(parseFloat(rangeLimitsArray[1]) - parseFloat(rangeLimitsArray[0]) + 1);
+			for (zz = 0; zz < rangeArray.length; zz++) {
+				folderRangesArray[folderRangesArray.length] = parseFloat(rangeLimitsArray[0]) + zz;
+			}	
+		}	
+	}
+// Concatenating arrays 1 and 2 and sorting
+folderSubsetIndexArray = Array.concat(singleFoldersArray, folderRangesArray);
+Array.sort(folderSubsetIndexArray);
+
+  // Converting to indices starting from 0
+  for (index = 0; index < folderSubsetIndexArray.length; index++) {
+    if (folderSubsetIndexArray[index] < 0) {
+      exit("Error: You selected a folder range that includes values less than or equal to 0. Minimum accepted value is 1.");
+  	} else {
+      folderSubsetIndexArray[index] -= 1;
+	}
+  }
+}
+
+
+// Generating segmented image file lists
+segFirstCountingDirFileList = getFileList(segFirstCountingChannelDir);
+segSecondCountingDirFileList = getFileList(segSecondCountingChannelDir);
+
+// Generating ROI directory list
+roiDirFileList = getFileList(roiZIPDir);
+// Warning if ROI directory contains more than one file
+if (roiDirFileList.length > 1) {
+	waitForUser("Warning", "ROI directory contains more than one file. Will use " + roiDirFileList[0]);
+}
+// Throwing error if ROI file is not appropriate
+if (!endsWith(roiDirFileList[0], ".zip")) {
+	exit("Error: " + roiDirFileList[0] + " is not a ZIP file. Aborting macro.");
+}
+
+// Creating dataframe
+Table.create("All_Data");
+
+// Folder loop
+for (folder = 0; folder < folderSubsetIndexArray.length; folder++) {
+	// Generating image file list
+	fileList = getFileList(inputDir + folderList[folderSubsetIndexArray[folder]]);
+	// Creating output directory within the subfolders
+	outputDir = inputDir + folderList[folderSubsetIndexArray[folder]] + "Exported data" + File.separator;
+	if (!File.isDirectory(outputDir)) {
+		File.makeDirectory(outputDir);
+	}
+	
+	// Skipping folder if number of files is not a multiple of 3 with 1 remainder (export folder created above)
+	if (fileList.length % 3 != 0) {
+		if (fileList.length % 3 != 1) {
+			showMessage("Warning", "The " + folderList[folderSubsetIndexArray[folder]] + " folder content is not a multiple of 3. Skipping this folder.");
+			continue;
+		} else {
+			numImgSets = (fileList.length - 1) / 3;
+		}
+	} else {
+			numImgSets = fileList.length / 3;
+	}
+	
+	// Image set loop
+	for (image = 0; image < numImgSets; image++) {
+		sampleID = "_s" + image + 1 + "_";
+		roiManager("reset");
+		
+		// First counting channel
+		for (file = 0; file < fileList.length; file++) {
+			firstCountingSuccessful = false;
+			// Iterating over samples
+			if (indexOf(fileList[file], sampleID) != -1) {
+				// Processing first counting channel
+				if (indexOf(fileList[file], firstCountingChannel) != -1) {
+					
+					// Exiting batch mode from previous iteration
+					if (batchMode) {
+						setBatchMode(false);
+					}
+					
+					// Finding corresponding segmented image
+					fileIdentifier = File.getNameWithoutExtension(inputDir + folderList[folderSubsetIndexArray[folder]] + fileList[file]);
+					firstCountingMatchFound = false;
+					for (segImg = 0; segImg < segFirstCountingDirFileList.length; segImg++) {						
+						if (indexOf(segFirstCountingDirFileList[segImg], fileIdentifier) != -1) {
+							open(segFirstCountingChannelDir + segFirstCountingDirFileList[segImg]);
+							firstCountingMatchFound = true;
+							break;
+						}
+					}
+					
+					if (!firstCountingMatchFound) {
+						waitForUser("Warning", "Could not find segmented image matching " + fileIdentifier + ". Proceeding to next sample.");
+						break;
+					}
+					
+					// Splitting RGB prob map
+					fileName = getTitle();
+					run("RGB Stack");
+					run("Stack to Images");
+					close("Blue");
+					close("Green");
+					selectWindow("Red");
+					rename(fileName);
+					
+					// Thresholding first counting channel prob map
+					setThreshold(minFirstCountingChannelThresh, 255);
+					setOption("BlackBackground", true);
+					run("Convert to Mask");
+					
+					//Maske, damit das eigentliche Bild nicht überschrieben wird. so kann man evtl noch andere Bearbeitungen machen
+					run("Set Scale...", "distance=0 known=1 unit=inch");
+					run("Set Measurements...", "area mean modal min bounding integrated median display add redirect=None decimal=2");
+					roiManager("Open", roiZIPDir + roiDirFileList[0]);
+					
+					// Counting ROIs for downstream iterations
+					nROIs = roiManager("count");
+
+					waitForUser("User input required", "Please adjust the ROIs and click OK.");
+					
+					// Entering batch mode if requested
+					if (batchMode) {
+						setBatchMode(true);
+						setBatchMode("hide");
+					}
+					// Counting
+					for (ROI = 0; ROI < nROIs; ROI++) {
+						roiManager("Select", ROI);
+						run("Analyze Particles...", "size=10-Infinity summarize");
+					}
+					Table.rename("Summary", "Results_" + firstCountingChannel);
+					roiManager("Save", outputDir + "RoiSet" + fileName + ".zip");
+					close("*");
+					firstCountingSuccessful = true;
+					break;
+				}
+			}
+		}
+		
+		// If first counting channel not processed, sanity check
+		if (!firstCountingSuccessful) {
+			continue;
+		}
+		
+		// Intensity channel
+		for (file = 0; file < fileList.length; file++) {
+			intensityChannelFound = false;
+			// Iterating over samples
+			if (indexOf(fileList[file], sampleID) != -1) {
+				// Processing intensity channel
+				if (indexOf(fileList[file], intensityChannel) != -1) {
+					open(inputDir + folderList[folderSubsetIndexArray[folder]] + fileList[file]);
+					intensityChannelFound = true;
+					// Reassigning fileName variable
+					fileName = getTitle();
+					Image.removeScale();
+					// Measuring
+					for (ROI = 0; ROI < nROIs; ROI++) {
+						roiManager("Select", ROI);
+						roiManager("Measure");
+					}
+					Table.rename("Results", "Results_" + intensityChannel);
+					run("Clear Results");
+					close("*");
+					break;
+				}
+			}
+		}
+		
+		// If intensity channel not processed, sanity check
+		if (!intensityChannelFound) {
+			showMessage("Warning", "Could not conduct corresponding intensity measurement for " + fileIdentifier + ", skipping sample.");
+			continue;
+		}
+		
+		// Second counting channel
+		for (file = 0; file < fileList.length; file++) {
+			secondCountingSuccessful = false;
+			// Iterating over samples
+			if (indexOf(fileList[file], sampleID) != -1) {
+				// Processing second counting channel
+				if (indexOf(fileList[file], secondCountingChannel) != -1) {
+					// Finding corresponding segmented image
+					fileIdentifier = File.getNameWithoutExtension(inputDir + folderList[folderSubsetIndexArray[folder]] + fileList[file]);
+					secondCountingMatchFound = false;
+					for (segImg = 0; segImg < segSecondCountingDirFileList.length; segImg++) {
+						if (indexOf(segSecondCountingDirFileList[segImg], fileIdentifier) != -1) {
+							open(segSecondCountingChannelDir + segSecondCountingDirFileList[segImg]);
+							secondCountingMatchFound = true;
+							break;
+						}
+					}
+					
+					if (!secondCountingMatchFound) {
+						waitForUser("Warning", "Could not find segmented image matching " + fileIdentifier + ". Proceeding to next sample.");
+						break;
+					}
+					
+					// Splitting RGB prob map
+					fileName = getTitle();
+					run("RGB Stack");
+					run("Stack to Images");
+					close("Blue");
+					close("Green");
+					selectWindow("Red");
+					rename(fileName);
+					
+					// Thresholding second counting channel prob map
+					setThreshold(minSecondCountingChannelThresh, 255);
+					setOption("BlackBackground", true);
+					run("Convert to Mask");
+					
+					// Counting
+					for (ROI = 0; ROI < nROIs; ROI++) {
+						roiManager("Select", ROI);
+						run("Analyze Particles...", "size=10-Infinity summarize");
+					}
+					Table.rename("Summary", "Results_" + secondCountingChannel);
+					roiManager("Save", outputDir + "RoiSet_" + secondCountingChannel + "_" + fileName + ".zip");
+					roiManager("reset");
+					close("ROI Manager");
+					if (isOpen("Results")) {
+						selectWindow("Results");
+						run("Close" );
+					}
+					close("*");
+					secondCountingSuccessful = true;
+					break;
+				}	
+			}
+		}
+		// If second counting channel not processed, sanity check
+		if (!secondCountingSuccessful) {
+			showMessage("Warning", "Could not conduct second counting for " + fileIdentifier + ", continuing.");
+			continue;
+		}
+		
+	// Concatenating data/appending to dataframe
+	// Fetching current dataframe size
+	selectWindow("All_Data");
+	DFSize = Table.size;
+	
+	selectWindow("Results_" + firstCountingChannel);
+	nRows = Table.size;
+	for (row = 0; row < nRows; row++) {
+		selectWindow("Results_" + firstCountingChannel);
+		val1 = Table.getString("Slice", row);
+		val2 = Table.get("Count", row);
+		val3 = Table.get("Total Area", row);
+		val4 = Table.get("Average Size", row);
+		val5 = Table.get("%Area", row);
+		val6 = Table.get("Mean", row);
+		val7 = Table.get("IntDen", row);
+		val8 = Table.get("Mode", row);
+		val9 = Table.get("Median", row);
+		
+		selectWindow("All_Data");
+		Table.set("Image1", DFSize + row, val1);
+		Table.set("Count1", DFSize + row, val2);
+		Table.set("Total Area1", DFSize + row, val3);
+		Table.set("Average Size1", DFSize + row, val4);
+		Table.set("%Area1", DFSize + row, val5);
+		Table.set("Mean1", DFSize + row, val6);
+		Table.set("IntDen1", DFSize + row, val7);
+		Table.set("Mode1", DFSize + row, val8);
+		Table.set("Median1", DFSize + row, val9);
+	}
+	selectWindow("Results_" + firstCountingChannel);
+	Table.update;
+	close("Results_" + firstCountingChannel);
+	
+	selectWindow("Results_" + intensityChannel);
+	nRows = Table.size;
+	for (row = 0; row < nRows; row++) {
+		selectWindow("Results_" + intensityChannel);
+		val1 = Table.getString("Label", row);
+		val2 = Table.get("Area", row);
+		val3 = Table.get("Mean", row);
+		val4 = Table.get("Min", row);
+		val5 = Table.get("Max", row);
+		val6 = Table.get("BX", row);
+		val7 = Table.get("BY", row);
+		val8 = Table.get("Width", row);
+		val9 = Table.get("Height", row);
+		val10 = Table.get("IntDen", row);
+		val11 = Table.get("RawIntDen", row);
+		val12 = Table.get("Group", row);
+		val13 = Table.get("Mode", row);
+		val14 = Table.get("Median", row);
+		
+		selectWindow("All_Data");
+		Table.set("Image2", DFSize + row, val1);
+		Table.set("Area2", DFSize + row, val2);
+		Table.set("Mean2", DFSize + row, val3);
+		Table.set("Min2", DFSize + row, val4);
+		Table.set("Max2", DFSize + row, val5);
+		Table.set("BX2", DFSize + row, val6);
+		Table.set("BY2", DFSize + row, val7);
+		Table.set("Width2", DFSize + row, val8);
+		Table.set("Height2", DFSize + row, val9);
+		Table.set("IntDen2", DFSize + row, val10);
+		Table.set("RawIntDen2", DFSize + row, val11);
+		Table.set("Group2", DFSize + row, val12);
+		Table.set("Mode2", DFSize + row, val13);
+		Table.set("Median2", DFSize + row, val14);
+	}
+	selectWindow("Results_" + intensityChannel);
+	Table.update;
+	close("Results_" + intensityChannel);
+
+	selectWindow("Results_" + secondCountingChannel);
+	nRows = Table.size;
+	for (row = 0; row < nRows; row++) {
+		selectWindow("Results_" + secondCountingChannel);
+		val1 = Table.getString("Slice", row);
+		val2 = Table.get("Count", row);
+		val3 = Table.get("Total Area", row);
+		val4 = Table.get("Average Size", row);
+		val5 = Table.get("%Area", row);
+		val6 = Table.get("Mean", row);
+		val7 = Table.get("IntDen", row);
+		val8 = Table.get("Mode", row);
+		val9 = Table.get("Median", row);
+		
+		selectWindow("All_Data");
+		Table.set("Image3", DFSize + row, val1);
+		Table.set("Count3", DFSize + row, val2);
+		Table.set("Total Area3", DFSize + row, val3);
+		Table.set("Average Size3", DFSize + row, val4);
+		Table.set("%Area3", DFSize + row, val5);
+		Table.set("Mean3", DFSize + row, val6);
+		Table.set("IntDen3", DFSize + row, val7);
+		Table.set("Mode3", DFSize + row, val8);
+		Table.set("Median3", DFSize + row, val9);
+	}
+	selectWindow("Results_" + secondCountingChannel);
+	Table.update;
+	close("Results_" + secondCountingChannel);
+	
+	// Intermediate save
+	// Fetching data and time for unique export
+	getDateAndTime(year, month, dayOfWeek, dayOfMonth, hour, minute, second, msec);
+	// Padding
+	month = IJ.pad(month, 2);
+	dayOfMonth = IJ.pad(dayOfMonth, 2);
+	hour = IJ.pad(hour, 2);
+	minute = IJ.pad(minute, 2);
+	second = IJ.pad(second, 2);
+	selectWindow("All_Data");
+	Table.save(DFDir + year + month + dayOfMonth + "_" + hour + "-" + minute + "-" + second + "_All_Data.csv");
+	}
+	// Memory management
+	run("Collect Garbage");
+}
+
+Table.update;
