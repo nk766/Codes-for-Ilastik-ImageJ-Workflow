@@ -318,7 +318,7 @@ def object_eval(mask, p, minsz, tol, edge):
         hit = np.array([], int)
     ids = np.unique(lab[lab > 0])
     if len(ids):
-        com = np.array(ndi.center_of_mass(lab > 0, lab, ids)).reshape(-1, 2)
+        com = np.array(ndi.center_of_mass(lab > 0, lab, ids)).reshape(-1, 2) + 0.5   # ImageJ convention: pixel centre = index + 0.5
         ids = ids[(com[:, 0] >= edge) & (com[:, 0] < H - edge) & (com[:, 1] >= edge) & (com[:, 1] < W - edge)]
     cp = pd.Series(hit[hit > 0]).value_counts()
     tp = sum(1 for i in ids if cp.get(i, 0) >= 1)
