@@ -51,4 +51,4 @@ Results are written to `RaterKit/key/scores/` (`summary.md` and CSV tables):
 
 Options: `--radius` (matching radius in px, default 13), `--tol` (distance at which a click counts for an object, default 10), `--thresholds`, `--sizes`, `--min-raters`. All distances and areas are in pixels, as in the workflow macros.
 
-The validation data of the publication (crops, objects, masks and anonymised rater answers) are archived separately on Zenodo; see the main README.
+The validation data of the publication (crops, objects, masks and pseudonymised rater answers) are archived on Zenodo together with version v1.1.0 of this repository (https://doi.org/10.5281/zenodo.25340063).
