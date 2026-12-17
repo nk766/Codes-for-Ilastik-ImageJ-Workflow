@@ -50,8 +50,15 @@ SET <- list(
   pub_thresh  = 100,                     # veröffentlichte Iba1-Schwelle
   example_size = 140,                    # Mindestgröße für Abb. 9a/b/d
   px_per_um   = 2.643,
-  max_gap_min = 10                       # Intervalle > 10 min = Pausen
+  max_gap_min = 10                      # Intervalle > 10 min = Pausen
 )
+
+# Pixelgrößen der Abbildungen (µm pro Bildpixel) für die Maßstabsbalken.
+# Alle Bilder stammen aus den 60 %-Exporten (2.643 px/µm = 0.378 µm/px). Die ROIs sind 4320 x 2052 px groß;
+# daraus folgt die Skalierung der Bildschirmfotos (2ROIs.png: ROI-Rechteck 250.7 px lang; PenumbraIba1*.png:
+# 1446 x 692 bzw. 1452 x 686 px für die ganze ROI). Abb. 4–7 und die T3-Crops sind in voller 60 %-Auflösung.
+UM_PX <- c(native = 1 / 2.643, rois_png = (4320 / 2.643) / 250.7, penumbra_png = (1 / 2.643) / mean(c(1446 / 4320, 692 / 2052, 1452 / 4320, 686 / 2052)),
+           fig1_png = (4320 / 2.643) / 250.7 / 1.20)   # RGB.png/prob.png: derselbe Schnitt wie 2ROIs.png, 1.20-fach größer (Kreuzkorrelation)
 
 
 # ---- 1. Pakete ------------------------------------------------------------------
@@ -122,6 +129,20 @@ img_panel <- function(img, title = NULL) {
 }
 
 
+# Maßstabsbalken unten rechts (Bildkoordinaten wie in img_panel)
+scalebar <- function(img, um_per_px, len_um, col = "white", label = NULL, size = 2.3, left = FALSE) {
+  h <- dim(img)[1]; w0 <- dim(img)[2]; L <- len_um / um_per_px
+  # links: Balken an den linken Rand spiegeln (x -> Breite des Balkenbereichs)
+  w <- if (left) 2 * 0.04 * min(w0, h) + max(L, 0.11 * w0) + 0.04 * min(w0, h) / 3 else w0
+  m <- 0.04 * min(w, h); th <- max(0.012 * h, 1.5)
+  if (is.null(label)) label <- if (len_um >= 1000) paste(len_um / 1000, "mm") else paste(len_um, "\u00b5m")
+  bg <- if (col == "white") "black" else "white"
+  list(annotate("rect", xmin = w - 2 * m - max(L, 0.11 * w), xmax = w - m / 3, ymin = m / 3, ymax = m + th + 0.11 * h,
+                fill = bg, alpha = 0.55, colour = NA),
+       annotate("rect", xmin = w - m - L, xmax = w - m, ymin = m, ymax = m + th, fill = col, colour = NA),
+       annotate("text", x = w - m, y = m + th + 0.025 * h, label = label, colour = col, size = size, hjust = 1, vjust = 0))
+}
+
 # ---- 2. Figure 8: Penumbra vs. kontralateraler Kortex ----------------------------
 raw <- read.csv(PATHS$all_data, check.names = FALSE, stringsAsFactors = FALSE)
 ad <- raw |>
@@ -190,9 +211,12 @@ paired_plot <- function(metric, ylab) {
     theme(axis.text.x = element_text(angle = 35, hjust = 1, size = 6.5), panel.spacing = unit(2, "mm"))
 }
 
-fa <- img_panel(read_img(file.path(PATHS$paper, "2ROIs.png")), "ROI placement")
-fb <- img_panel(read_img(file.path(PATHS$paper, "PenumbraIba1Raw.png")), "Penumbra ROI, raw Iba1 channel")
-fc <- img_panel(read_img(file.path(PATHS$paper, "PenumbraIba1mask.png")), "Same ROI, Iba1 mask")
+ia <- read_img(file.path(PATHS$paper, "2ROIs.png"))
+ib <- read_img(file.path(PATHS$paper, "PenumbraIba1Raw.png"))
+ic <- read_img(file.path(PATHS$paper, "PenumbraIba1mask.png"))
+fa <- img_panel(ia, "ROI placement") + scalebar(ia, UM_PX["rois_png"], 1000)
+fb <- img_panel(ib, "Penumbra ROI, raw Iba1 channel") + scalebar(ib, UM_PX["penumbra_png"], 200)
+fc <- img_panel(ic, "Same ROI, Iba1 mask") + scalebar(ic, UM_PX["penumbra_png"], 200, col = "black")
 fd <- paired_plot("iba1_area", expression(Iba1^"+"~"area (% of ROI)"))
 fe <- paired_plot("overlap_area", "Iba1/CD86 overlap area (% of ROI)")
 
@@ -377,7 +401,8 @@ object_eval <- function(mask, p, minsz, tol = SET$tol, edge = SET$edge) {
   }
   ids <- sort(unique(lab[fg]))
   if (length(ids)) {
-    cy <- tapply(fr, lab[fg], mean); cx <- tapply(fc, lab[fg], mean)
+    # Schwerpunkt in ImageJ-Koordinaten (Pixelmitte = Index + 0.5), wie die Fiji-Tabellen der Methoden
+    cy <- tapply(fr, lab[fg], mean) + 0.5; cx <- tapply(fc, lab[fg], mean) + 0.5
     ok <- cy >= edge & cy < H - edge & cx >= edge & cx < W - edge
     ids <- as.integer(names(cy))[ok]
   }
@@ -442,11 +467,11 @@ centroid_tab <- bind_rows(
   lapply(raters3, function(r) { h <- human[[r]]
     data.frame(method = paste("rater", r, "vs. others"), detections = h[["det"]], reference = h[["ref"]],
                precision = h[["tp"]] / h[["det"]], recall = h[["tp"]] / h[["ref"]], F1 = f1_score(h[["tp"]], h[["det"]], h[["ref"]]),
-               mean_count_bias_pct = NA, BA_mean = NA, BA_lower = NA, BA_upper = NA) }),
+               count_bias_pct = NA, BA_mean = NA, BA_lower = NA, BA_upper = NA) }),
   lapply(methods, function(m) { h <- tot[[m]]; d <- pc[[paste0(m, "_count")]] - pc$reference
     data.frame(method = m, detections = h[["det"]], reference = h[["ref"]],
                precision = h[["tp"]] / h[["det"]], recall = h[["tp"]] / h[["ref"]], F1 = f1_score(h[["tp"]], h[["det"]], h[["ref"]]),
-               mean_count_bias_pct = mean(100 * d / ifelse(pc$reference == 0, NA, pc$reference), na.rm = TRUE),
+               count_bias_pct = 100 * (h[["det"]] - h[["ref"]]) / h[["ref"]],          # gepoolt, wie im Text
                BA_mean = mean(d), BA_lower = mean(d) - 1.96 * sd(d), BA_upper = mean(d) + 1.96 * sd(d)) }))
 write_tab(centroid_tab, "TableS6_T3_centroid_methods.csv")
 say("Zentroid-basierter Vergleich (Tabelle S6):")
@@ -503,8 +528,8 @@ crop_panel <- function(cc, title) {
     geom_point(data = data.frame(x = ref[, 1], y = (H - 1) - ref[, 2]), aes(x, y),
                shape = 21, size = 2.6, stroke = 0.45, colour = COL["yellow"], fill = NA)
 }
-p9a1 <- crop_panel("C02", "Penumbra (crop C02, 150 \u00d7 150 \u00b5m)") + labs(tag = "a")
-p9a2 <- crop_panel("C01", "Contralateral cortex (crop C01, 150 \u00d7 150 \u00b5m)")
+p9a1 <- crop_panel("C02", "Penumbra (crop C02)") + scalebar(array(0, c(400, 400, 3)), UM_PX["native"], 50) + labs(tag = "a")
+p9a2 <- crop_panel("C01", "Contralateral cortex (crop C01)") + scalebar(array(0, c(400, 400, 3)), UM_PX["native"], 50)
 
 cats <- c("one cell", "fragment", "merged", "no cell", "unclear")
 b_df <- bind_rows(
@@ -565,8 +590,6 @@ p9e <- ggplot(e_df, aes(rule)) +
   geom_col(aes(y = specificity, fill = "Specificity"), position = position_nudge(x = 0.2), width = 0.36) +
   geom_line(aes(y = kappa, group = 1, colour = "κ vs. raters' majority"), linewidth = 0.4) +
   geom_point(aes(y = kappa, colour = "κ vs. raters' majority"), shape = 18, size = 2) +
-  geom_hline(yintercept = k2, linetype = "dashed", linewidth = 0.3, colour = "#777777") +
-  annotate("text", x = 4.45, y = k2 + 0.07, hjust = 1, size = 2, colour = "#555555", label = sprintf("κ raters (%.2f)", k2)) +
   scale_fill_manual(values = c(Sensitivity = unname(COL["blue"]), Specificity = unname(COL["orange"])), name = NULL) +
   scale_colour_manual(values = unname(COL["dark"]), name = NULL) +
   scale_y_continuous(limits = c(0, 1.05), expand = c(0, 0)) +
@@ -609,9 +632,19 @@ p1c <- img_panel(prob) +
   annotation_raster(zoom, xmin = 62 * u, xmax = 97 * u, ymin = 5 * u, ymax = 38 * u) +
   annotate("rect", xmin = 62 * u, xmax = 97 * u, ymin = 5 * u, ymax = 38 * u, fill = NA, colour = "black", linewidth = 0.3)
 ar <- c(dim(schema)[2] / dim(schema)[1], dim(rgbimg)[2] / dim(rgbimg)[1], pw / ph)
-fig1 <- (img_panel(schema) + labs(tag = "a")) + (img_panel(rgbimg) + labs(tag = "b")) + (p1c + labs(tag = "c")) +
+fig1 <- (img_panel(schema) + labs(tag = "a")) + (img_panel(rgbimg) + scalebar(rgbimg, UM_PX["fig1_png"], 1000) + labs(tag = "b")) +
+  (p1c + scalebar(prob, UM_PX["fig1_png"], 1000, col = "black", left = TRUE) + labs(tag = "c")) +
   plot_layout(widths = ar)
 save_fig(fig1, "Figure1", 180, 180 / sum(ar) * 1.12)
+
+# Abbildungen 4–7 (ROI-Ausschnitte in 60 %-Auflösung) mit Maßstabsbalken
+for (f in list(c("dapi.jpg", "Figure4", "white"), c("iba1.jpg", "Figure5", "white"),
+               c("cd86.jpg", "Figure6", "white"), c("Resultofiba1.jpg", "Figure7", "white"))) {
+  im <- read_img(file.path(PATHS$paper, f[1]))
+  bright <- mean(im) > 0.5                      # Maske mit weißem Hintergrund -> schwarzer Balken
+  p <- img_panel(im) + scalebar(im, UM_PX["native"], 200, col = if (bright) "black" else f[3], size = 2.6)
+  save_fig(p, f[2], 120, 120 * dim(im)[1] / dim(im)[2] + 2)
+}
 
 # Figure S1 (Makro vs. manuell): nur, wenn die Originaldaten als CSV vorliegen.
 # Erwartete Spalten: roi, count_macro, count_manual, area_macro, area_manual
